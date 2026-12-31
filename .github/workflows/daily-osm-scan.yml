@@ -1,0 +1,66 @@
+# Installed into the course store repository (golfata-courses) by ../install.sh. Once a day it looks for maps of courses
+# that have none, checks them and publishes what passes. The store is never taken near the GitHub Pages size limit.
+name: Daily OSM scan
+on:
+  schedule:
+    - cron: "23 2 * * *"  # not on the hour, when GitHub delays or drops scheduled runs
+  workflow_dispatch:
+permissions:
+  contents: write
+  pages: write
+concurrency:
+  group: store
+jobs:
+  scan:
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    env:
+      TZ: Europe/Istanbul
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install osmium==4.4.0
+      - name: Get the scan state
+        run: |
+          if git ls-remote --exit-code origin refs/heads/scan-state >/dev/null; then
+            git fetch -q --depth=1 origin scan-state
+            git worktree add -q -B scan-state ../state FETCH_HEAD
+          else
+            git worktree add -q --detach ../state
+            git -C ../state checkout -q --orphan scan-state
+            git -C ../state rm -rqf .
+          fi
+          echo "cache/" > ../state/.gitignore
+      - name: Scan one batch
+        run: python scan/tools/osm/daily_scan/scan.py run . ../state --budget-mb 2000
+      - name: Save the finds before publishing
+        if: always()
+        run: bash scan/tools/osm/daily_scan/save_state.sh
+      - name: Publish what fits
+        id: publish
+        if: always()
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          git pull -q --ff-only origin main  # the scorecard job may have pushed during the scan
+          repo_mb=$(gh api "repos/$GITHUB_REPOSITORY" --jq '.size / 1000 | floor')
+          python scan/tools/osm/daily_scan/scan.py apply . ../state --repo-mb "$repo_mb"
+          git add index.json courses
+          if ! git diff --cached --quiet; then
+            git -c user.name="store-scan" -c user.email="41898282+github-actions[bot]@users.noreply.github.com" \
+              commit -qm "Course store: maps from the daily OSM scan (OpenStreetMap, ODbL)"
+            git push -q origin HEAD:main
+            echo "pushed=true" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Save the state after publishing
+        if: always() && steps.publish.outcome == 'success'
+        run: |
+          bash scan/tools/osm/daily_scan/save_state.sh
+          cat ../state/summary.md >> "$GITHUB_STEP_SUMMARY"
+      - name: Ask Pages to build
+        if: always() && steps.publish.outputs.pushed == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh api -X POST "repos/$GITHUB_REPOSITORY/pages/builds"  # a push with this token starts no build by itself
