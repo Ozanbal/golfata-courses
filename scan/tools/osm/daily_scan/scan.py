@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
-"""Daily look in OpenStreetMap for the courses of the store that have no map yet.
+"""Regular look in OpenStreetMap for the courses of the store that have no map yet.
 
-Data: (c) OpenStreetMap contributors, ODbL. No Overpass: the job downloads Geofabrik's daily extracts, a few per day,
+Data: (c) OpenStreetMap contributors, ODbL. No Overpass: the job downloads Geofabrik's daily extracts, a few per run,
 the regions whose unmapped courses were checked longest ago first. It never pushes and never changes the store
 unless `apply` is run.
 
-  scan.py run <store-dir> <state-dir> [--budget-mb 2000] [--max-regions N] [--region ID ...] [--pbf FILE]
+  scan.py run <store-dir> <state-dir> [--budget-mb 1500] [--max-regions N] [--region ID ...] [--pbf FILE]
       Reads the store (index.json, courses/), checks one batch (best known courses first, see popularity.py) and writes
         <state-dir>/state.json          last check date per course and per region
         <state-dir>/pending/            finds to be published (index entries in entries.json, files in courses/)
@@ -41,7 +41,7 @@ USER_AGENT = "golf-course-coverage-check/1.0"  # generic on purpose: no personal
 REGIONS_URL = "https://download.geofabrik.de/index-v1.json"
 SIZE_LIMIT = 900_000_000  # GitHub Pages allows about 1 GB per site; stop well before it
 REPO_LIMIT_MB = 900  # GitHub recommends a repository below 1 GB, history included
-FULL_PASS_DAYS = 27  # 52.5 GB of extracts at 2 GB a day (31 Dec 2026)
+FULL_PASS_DAYS = 9  # 52.5 GB of extracts at four runs of 1.5 GB a day (31 Dec 2026)
 
 
 def read_json(path, default=None):
@@ -105,10 +105,23 @@ def order(by_region, checked, scores):
     return sorted(by_region, key=key)
 
 
-def write_status(state_dir, store, **changes):
-    """status.json: a few numbers about the last run (under 4 KB)."""
+DAY_TOTALS = ("checked", "found", "held", "new", "published")
+
+
+def add_to_day(status, today, **counts):
+    """The counts of status.json are totals of the day: several runs add up, a new day starts from zero."""
+    if status.get("day") != today:
+        status.update({k: 0 for k in DAY_TOTALS}, popular=[], day=today)
+    for k, v in counts.items():
+        status[k] = status.get(k, 0) + v
+    return status
+
+
+def write_status(state_dir, store, counts, **changes):
+    """status.json: a few numbers about the last run and the day so far (under 4 KB)."""
     index = json.loads((store / "index.json").read_text())["courses"]
     status = read_json(state_dir / "status.json", {})
+    add_to_day(status, datetime.date.today().isoformat(), **counts)
     status.update(changes)
     status.update(mapped=sum(quality.kind(c) == "map" for c in index), total=len(index),
                   storeMB=round(published_bytes(store) / 1e6), limitMB=round(SIZE_LIMIT / 1e6),
@@ -262,7 +275,7 @@ def run(args):
     if failed:
         lines.append(f"- Failed, will be retried: {', '.join(failed)}")
     (state_dir / "summary.md").write_text("\n".join(lines) + "\n")
-    write_status(state_dir, store, checked=checked_n, found=finds_n, held=held_n, new=0, published=0, popular=[],
+    write_status(state_dir, store, {"checked": checked_n, "found": finds_n, "held": held_n},
                  daysLeft=math.ceil(FULL_PASS_DAYS * never / max(unmapped, 1)),
                  error=f"{len(failed)} regions failed" if failed else "")
     print("\n".join(lines))
@@ -321,7 +334,10 @@ def publish(args):
     with (state_dir / "summary.md").open("a") as f:
         f.write(line + "\n")
     before = read_json(state_dir / "status.json", {})
-    write_status(state_dir, store, new=len(applied), published=len(applied), popular=[index[k]["name"][:60] for k in popular],
+    today = datetime.date.today().isoformat()
+    names = before.get("popular", []) if before.get("day") == today else []
+    write_status(state_dir, store, {"new": len(applied), "published": len(applied)},
+                 popular=([index[k]["name"][:60] for k in popular] + names)[:5],
                  error="; ".join(x for x in (before.get("error"), error) if x))
 
 
@@ -331,7 +347,7 @@ def main():
     p = sub.add_parser("run")
     p.add_argument("store")
     p.add_argument("state")
-    p.add_argument("--budget-mb", type=int, default=2000)
+    p.add_argument("--budget-mb", type=int, default=1500)
     p.add_argument("--max-regions", type=int)
     p.add_argument("--region", action="append")
     p.add_argument("--pbf", help="use this file instead of downloading (tests)")

@@ -1,15 +1,15 @@
 # Installed into the course store repository (golfata-courses) by ../install.sh. Once a day it looks for maps of courses
-# that have none, checks them and publishes what passes. The store is never taken near the GitHub Pages size limit.
-name: Daily OSM scan
+# that have none, checks them and publishes what passes. Four times a day. The store is never taken near the GitHub Pages size limit.
+name: OSM scan
 on:
   schedule:
-    - cron: "23 2 * * *"  # not on the hour, when GitHub delays or drops scheduled runs
+    - cron: "23 1,7,13,19 * * *"  # UTC; not on the hour, when GitHub delays or drops scheduled runs
   workflow_dispatch:
 permissions:
   contents: write
   pages: write
 concurrency:
-  group: store
+  group: store  # runs never overlap; a late one waits for the one before
 jobs:
   scan:
     runs-on: ubuntu-latest
@@ -34,7 +34,7 @@ jobs:
           fi
           echo "cache/" > ../state/.gitignore
       - name: Scan one batch
-        run: python scan/tools/osm/daily_scan/scan.py run . ../state --budget-mb 2000
+        run: python scan/tools/osm/daily_scan/scan.py run . ../state --budget-mb 1500
       - name: Save the finds before publishing
         if: always()
         run: bash scan/tools/osm/daily_scan/save_state.sh
